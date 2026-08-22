@@ -1,0 +1,203 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useFamilyStore } from '../stores/family'
+
+const props = defineProps<{ personId: string }>()
+const emit = defineEmits<{ close: [] }>()
+
+const family = useFamilyStore()
+const person = computed(() => family.personById(props.personId))
+const relationship = computed(() => family.relationshipLabel(props.personId))
+
+const photos = computed(() => family.mediaForPerson(props.personId).filter((m) => m.type === 'photo'))
+const videos = computed(() => family.mediaForPerson(props.personId).filter((m) => m.type === 'video'))
+const activePhotoIndex = ref(0)
+
+const urlCache = new Map<string, string>()
+function urlFor(mediaId: string) {
+  if (urlCache.has(mediaId)) return urlCache.get(mediaId)
+  const m = family.media.find((x) => x.id === mediaId)
+  if (!m) return undefined
+  const url = URL.createObjectURL(m.blob)
+  urlCache.set(mediaId, url)
+  return url
+}
+
+const mainPhotoUrl = computed(() => photos.value[activePhotoIndex.value] && urlFor(photos.value[activePhotoIndex.value].id))
+
+// --- Temporizador de 60s: cualquier interacción lo reinicia ---
+let timer: ReturnType<typeof setTimeout> | null = null
+function resetTimer() {
+  if (timer) clearTimeout(timer)
+  timer = setTimeout(() => emit('close'), 60000)
+}
+
+function speakName() {
+  if (!person.value) return
+  const phrase = relationship.value
+    ? `${person.value.firstName}, ${relationship.value.label}`
+    : person.value.firstName
+  const utterance = new SpeechSynthesisUtterance(phrase)
+  utterance.lang = 'es-ES'
+  window.speechSynthesis.cancel()
+  window.speechSynthesis.speak(utterance)
+}
+
+onMounted(() => {
+  resetTimer()
+  speakName()
+})
+onBeforeUnmount(() => {
+  if (timer) clearTimeout(timer)
+  window.speechSynthesis.cancel()
+})
+watch(() => props.personId, () => {
+  activePhotoIndex.value = 0
+  resetTimer()
+  speakName()
+})
+</script>
+
+<template>
+  <div class="overlay" @click.self="emit('close')" @pointerdown="resetTimer" @keydown="resetTimer">
+    <div v-if="person" class="ficha">
+      <button class="close" @click="emit('close')" aria-label="Cerrar">✕</button>
+
+      <div class="photo-stage">
+        <img v-if="mainPhotoUrl" :src="mainPhotoUrl" :alt="person.firstName" />
+        <div v-else class="no-photo">{{ person.firstName.charAt(0) }}</div>
+      </div>
+
+      <h2 class="display">{{ person.firstName }} {{ person.lastName }}</h2>
+      <p class="relation" v-if="relationship">{{ relationship.label }}</p>
+
+      <button class="tts-btn" @click="speakName">🔊 Escuchar</button>
+
+      <div v-if="photos.length > 1" class="thumbs">
+        <button
+          v-for="(p, i) in photos"
+          :key="p.id"
+          class="thumb"
+          :class="{ active: i === activePhotoIndex }"
+          @click="activePhotoIndex = i"
+        >
+          <img :src="urlFor(p.id)" />
+        </button>
+      </div>
+
+      <div v-if="videos.length > 0" class="videos">
+        <h3>Vídeos</h3>
+        <video v-for="v in videos" :key="v.id" :src="urlFor(v.id)" controls></video>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(20, 18, 14, 0.9);
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.ficha {
+  background: var(--paper-raised);
+  border-radius: var(--radius-lg);
+  max-width: 420px;
+  width: 100%;
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: 24px;
+  text-align: center;
+  position: relative;
+}
+.close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  background: none;
+  border: none;
+  font-size: 1.2rem;
+  cursor: pointer;
+  color: var(--ink-soft);
+}
+.photo-stage {
+  width: 200px;
+  height: 200px;
+  margin: 0 auto 16px;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: var(--paper);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.photo-stage img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.no-photo {
+  font-family: var(--font-display);
+  font-size: 3rem;
+  color: var(--ochre);
+}
+.ficha h2 {
+  font-size: 1.4rem;
+}
+.relation {
+  color: var(--forest);
+  font-weight: 600;
+  margin: 4px 0 12px;
+  text-transform: capitalize;
+}
+.tts-btn {
+  background: var(--forest-soft);
+  color: var(--forest);
+  border: none;
+  padding: 8px 16px;
+  border-radius: var(--radius-md);
+  font-weight: 600;
+  cursor: pointer;
+  margin-bottom: 16px;
+}
+.thumbs {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  margin-bottom: 16px;
+}
+.thumb {
+  width: 56px;
+  height: 56px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  border: 2px solid transparent;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.thumb.active {
+  border-color: var(--ochre);
+}
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.videos h3 {
+  font-size: 0.9rem;
+  color: var(--ink-soft);
+  margin-bottom: 8px;
+  text-align: left;
+}
+.videos video {
+  width: 100%;
+  border-radius: var(--radius-sm);
+  margin-bottom: 8px;
+}
+</style>
