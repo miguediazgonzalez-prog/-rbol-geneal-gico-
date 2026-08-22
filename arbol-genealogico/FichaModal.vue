@@ -5,7 +5,7 @@ import PhotoLightbox from './PhotoLightbox.vue'
 import { focusStyle } from '../utils/photo'
 
 const props = defineProps<{ personId: string }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; openPerson: [id: string] }>()
 
 const family = useFamilyStore()
 const person = computed(() => family.personById(props.personId))
@@ -14,6 +14,14 @@ const relationship = computed(() => family.relationshipLabel(props.personId))
 const photos = computed(() => family.mediaForPerson(props.personId).filter((m) => m.type === 'photo'))
 const videos = computed(() => family.mediaForPerson(props.personId).filter((m) => m.type === 'video'))
 const activePhotoIndex = ref(0)
+
+// Relaciones de cónyuge y descendientes, mostradas en el detalle
+const spouseIds = computed(() => family.spouseIdsOf(props.personId))
+const childIds = computed(() => family.childIdsOf(props.personId))
+
+function goTo(id: string) {
+  emit('openPerson', id)
+}
 
 const urlCache = new Map<string, string>()
 function urlFor(mediaId: string) {
@@ -97,6 +105,24 @@ watch(() => props.personId, () => {
       <div v-if="videos.length > 0" class="videos">
         <h3>Vídeos</h3>
         <video v-for="v in videos" :key="v.id" :src="urlFor(v.id)" controls></video>
+      </div>
+
+      <div v-if="spouseIds.length" class="relations-block">
+        <h3>Cónyuge</h3>
+        <div class="relation-chips">
+          <button v-for="sp in spouseIds" :key="sp" class="relation-chip" @click="goTo(sp)">
+            {{ family.personById(sp)?.firstName }} {{ family.personById(sp)?.lastName }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="childIds.length" class="relations-block">
+        <h3>{{ childIds.length === 1 ? 'Hijo/a' : 'Hijos/as' }}</h3>
+        <div class="relation-chips">
+          <button v-for="c in childIds" :key="c" class="relation-chip" @click="goTo(c)">
+            {{ family.personById(c)?.firstName }} {{ family.personById(c)?.lastName }}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -232,6 +258,35 @@ watch(() => props.personId, () => {
   width: 100%;
   border-radius: var(--radius-sm);
   margin-bottom: 8px;
+}
+.relations-block {
+  text-align: left;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.relations-block h3 {
+  font-size: 0.9rem;
+  color: var(--ink-soft);
+  margin-bottom: 8px;
+}
+.relation-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.relation-chip {
+  background: var(--forest-soft);
+  color: var(--forest);
+  border: none;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.relation-chip:hover {
+  filter: brightness(0.97);
 }
 </style>
 
