@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import JSZip from 'jszip'
 import { useFamilyStore } from '../stores/family'
 import { db } from '../db/db'
+import { freshBlob, guessMimeType } from '../utils/photo'
 import type { Media, Person, Relationship } from '../types/models'
 
 const family = useFamilyStore()
@@ -38,6 +39,8 @@ async function exportFamilyInner() {
       createdAt: m.createdAt,
       // el propio archivo va en photos/ o videos/, referenciado por id + fileName
       storedAs: `${m.type === 'photo' ? 'photos' : 'videos'}/${m.id}_${m.fileName}`,
+      // guardamos el mimeType real para poder reconstruir el Blob correctamente al importar
+      mimeType: m.blob.type || guessMimeType(m.fileName),
     })),
   }
   zip.file('family.json', JSON.stringify(familyJson, null, 2))
@@ -80,7 +83,7 @@ async function importFamily(e: Event) {
       throw new Error('El ZIP no contiene "family.json": no es un archivo exportado por esta app.')
     }
     const jsonText = await jsonEntry.async('string')
-    let data: { persons: Person[]; relationships: Relationship[]; media: (Media & { storedAs: string })[] }
+    let data: { persons: Person[]; relationships: Relationship[]; media: (Media & { storedAs: string; mimeType?: string })[] }
     try {
       data = JSON.parse(jsonText)
     } catch (parseErr) {
@@ -102,7 +105,12 @@ async function importFamily(e: Event) {
         missing.push(mediaEntry.fileName ?? mediaEntry.storedAs)
         continue
       }
-      const blob = await zipFile.async('blob')
+      // Leemos como ArrayBuffer (no 'blob') y reconstruimos el Blob nosotros mismos.
+      // El Blob que devuelve JSZip directamente puede disparar un bug conocido de
+      // Safari/WebKit en IndexedDB ("Error preparing Blob/File data to be stored
+      // in object store"); reconstruirlo desde el ArrayBuffer lo evita.
+      const arrayBuffer = await zipFile.async('arraybuffer')
+      const blob = freshBlob(arrayBuffer, mediaEntry.mimeType || guessMimeType(mediaEntry.fileName))
       mediaToStore.push({
         id: mediaEntry.id,
         personId: mediaEntry.personId,
@@ -123,7 +131,15 @@ async function importFamily(e: Event) {
       await db.transaction('rw', db.persons, db.relationships, db.media, async () => {
         await db.persons.bulkPut(data.persons)
         await db.relationships.bulkPut(data.relationships)
-        await db.media.bulkPut(mediaToStore)
+        // Guardamos los archivos multimedia de uno en uno (en vez de bulkPut) para poder
+        // señalar exactamente qué archivo falla si el bug de Safari/IndexedDB reaparece.
+        for (const m of mediaToStore) {
+          try {
+            await db.media.put(m)
+          } catch (mediaErr) {
+            throw new Error(`al guardar "${m.fileName}" (${(mediaErr as Error).message ?? mediaErr})`)
+          }
+        }
       })
     } catch (dbErr) {
       const name = (dbErr as { name?: string })?.name
