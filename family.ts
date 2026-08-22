@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { db } from '../db/db'
 import type { Person, Relationship, Media, RelationshipType, Sex } from '../types/models'
 import { getRelationship } from '../engine/RelationshipEngine'
+import { compressImageFile } from '../utils/imageCompression'
 
 const CURRENT_USER_KEY = 'arbol-genealogico:currentUserId'
 
@@ -119,12 +120,18 @@ export const useFamilyStore = defineStore('family', {
     },
 
     async addMedia(personId: string, type: Media['type'], file: File, makesPrimary = false) {
+      let toStore: File = file
+      if (type === 'photo') {
+        const result = await compressImageFile(file)
+        toStore = result.file
+      }
+
       const media: Media = {
         id: uuidv4(),
         personId,
         type,
-        fileName: file.name,
-        blob: file,
+        fileName: toStore.name,
+        blob: toStore,
         isPrimary: makesPrimary,
         createdAt: new Date().toISOString(),
       }
@@ -152,6 +159,20 @@ export const useFamilyStore = defineStore('family', {
       const ego = fromId ?? this.currentUserId
       if (!ego) return null
       return getRelationship(ego, targetId, this.persons, this.relationships)
+    },
+
+    /** Borra TODO: personas, relaciones y archivos multimedia. No se puede deshacer. */
+    async deleteAllData() {
+      await db.transaction('rw', db.persons, db.relationships, db.media, async () => {
+        await db.persons.clear()
+        await db.relationships.clear()
+        await db.media.clear()
+      })
+      this.persons = []
+      this.relationships = []
+      this.media = []
+      this.currentUserId = null
+      localStorage.removeItem(CURRENT_USER_KEY)
     },
   },
 })

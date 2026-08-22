@@ -51,16 +51,31 @@ function urlFor(mediaId: string) {
 const personMedia = computed(() => family.mediaForPerson(props.id))
 const photos = computed(() => personMedia.value.filter((m) => m.type === 'photo'))
 const videos = computed(() => personMedia.value.filter((m) => m.type === 'video'))
+const uploading = ref(false)
+const uploadStatus = ref('')
 
 async function onFileChange(e: Event, type: 'photo' | 'video') {
   const input = e.target as HTMLInputElement
   const files = input.files
   if (!files) return
-  for (const file of Array.from(files)) {
-    const makesPrimary = type === 'photo' && photos.value.length === 0
-    await family.addMedia(props.id, type, file, makesPrimary)
+  uploading.value = true
+  try {
+    for (const file of Array.from(files)) {
+      const makesPrimary = type === 'photo' && photos.value.length === 0
+      if (type === 'photo') uploadStatus.value = `Optimizando ${file.name}...`
+      await family.addMedia(props.id, type, file, makesPrimary)
+    }
+  } catch (err) {
+    console.error('Error al subir archivo:', err)
+    uploadStatus.value = `Error al subir el archivo: ${(err as Error).message ?? err}`
+    setTimeout(() => {
+      uploadStatus.value = ''
+    }, 5000)
+  } finally {
+    uploading.value = false
+    if (!uploadStatus.value.startsWith('Error')) uploadStatus.value = ''
+    input.value = ''
   }
-  input.value = ''
 }
 
 async function makePrimary(mediaId: string) {
@@ -193,10 +208,11 @@ async function removeRelation(relId: string) {
           </div>
         </div>
       </div>
-      <label class="upload">
+      <label class="upload" :class="{ disabled: uploading }">
         + Añadir fotos
-        <input type="file" accept="image/*" multiple hidden @change="onFileChange($event, 'photo')" />
+        <input type="file" accept="image/*" multiple hidden :disabled="uploading" @change="onFileChange($event, 'photo')" />
       </label>
+      <p v-if="uploadStatus" class="upload-status">{{ uploadStatus }}</p>
     </section>
 
     <section class="card">
@@ -384,6 +400,15 @@ textarea {
   font-weight: 600;
   cursor: pointer;
   font-size: 0.85rem;
+}
+.upload.disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.upload-status {
+  margin: 8px 0 0;
+  font-size: 0.8rem;
+  color: var(--ink-soft);
 }
 .rel-list {
   list-style: none;
