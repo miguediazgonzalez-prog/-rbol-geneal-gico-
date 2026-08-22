@@ -2,25 +2,26 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useFamilyStore } from '../stores/family'
 import PhotoLightbox from './PhotoLightbox.vue'
-import DescendantBranch from './DescendantBranch.vue'
 import { focusStyle } from '../utils/photo'
 
 const props = defineProps<{ personId: string }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; openPerson: [id: string] }>()
 
 const family = useFamilyStore()
+const person = computed(() => family.personById(props.personId))
+const relationship = computed(() => family.relationshipLabel(props.personId))
 
-// Permite "navegar" dentro de la propia ficha hacia un descendiente sin cerrar el modal
-const displayedId = ref(props.personId)
-watch(() => props.personId, (v) => (displayedId.value = v))
-
-const person = computed(() => family.personById(displayedId.value))
-const relationship = computed(() => family.relationshipLabel(displayedId.value))
-const childIds = computed(() => family.childIdsOf(displayedId.value))
-
-const photos = computed(() => family.mediaForPerson(displayedId.value).filter((m) => m.type === 'photo'))
-const videos = computed(() => family.mediaForPerson(displayedId.value).filter((m) => m.type === 'video'))
+const photos = computed(() => family.mediaForPerson(props.personId).filter((m) => m.type === 'photo'))
+const videos = computed(() => family.mediaForPerson(props.personId).filter((m) => m.type === 'video'))
 const activePhotoIndex = ref(0)
+
+// Relaciones de cónyuge y descendientes, mostradas en el detalle
+const spouseIds = computed(() => family.spouseIdsOf(props.personId))
+const childIds = computed(() => family.childIdsOf(props.personId))
+
+function goTo(id: string) {
+  emit('openPerson', id)
+}
 
 const urlCache = new Map<string, string>()
 function urlFor(mediaId: string) {
@@ -58,11 +59,6 @@ function speakName() {
   window.speechSynthesis.speak(utterance)
 }
 
-/** Al tocar el ⓘ de un descendiente en el árbol embebido, navega la ficha hacia esa persona */
-function navigateTo(id: string) {
-  displayedId.value = id
-}
-
 onMounted(() => {
   resetTimer()
   speakName()
@@ -71,7 +67,7 @@ onBeforeUnmount(() => {
   if (timer) clearTimeout(timer)
   window.speechSynthesis.cancel()
 })
-watch(displayedId, () => {
+watch(() => props.personId, () => {
   activePhotoIndex.value = 0
   resetTimer()
   speakName()
@@ -111,10 +107,21 @@ watch(displayedId, () => {
         <video v-for="v in videos" :key="v.id" :src="urlFor(v.id)" controls></video>
       </div>
 
-      <div v-if="childIds.length" class="descendants-section">
-        <h3>Descendencia</h3>
-        <div class="descendants-scroll">
-          <DescendantBranch :person-id="displayedId" :depth="1" @open="navigateTo" />
+      <div v-if="spouseIds.length" class="relations-block">
+        <h3>Cónyuge</h3>
+        <div class="relation-chips">
+          <button v-for="sp in spouseIds" :key="sp" class="relation-chip" @click="goTo(sp)">
+            {{ family.personById(sp)?.firstName }} {{ family.personById(sp)?.lastName }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="childIds.length" class="relations-block">
+        <h3>{{ childIds.length === 1 ? 'Hijo/a' : 'Hijos/as' }}</h3>
+        <div class="relation-chips">
+          <button v-for="c in childIds" :key="c" class="relation-chip" @click="goTo(c)">
+            {{ family.personById(c)?.firstName }} {{ family.personById(c)?.lastName }}
+          </button>
         </div>
       </div>
     </div>
@@ -140,7 +147,6 @@ watch(displayedId, () => {
   padding: 20px;
 }
 .ficha {
-  --tree-bg: var(--paper-raised);
   background: var(--paper-raised);
   border-radius: var(--radius-lg);
   max-width: 420px;
@@ -253,20 +259,34 @@ watch(displayedId, () => {
   border-radius: var(--radius-sm);
   margin-bottom: 8px;
 }
-.descendants-section {
-  margin-top: 16px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
+.relations-block {
   text-align: left;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
 }
-.descendants-section h3 {
-  font-size: 0.85rem;
+.relations-block h3 {
+  font-size: 0.9rem;
   color: var(--ink-soft);
-  margin: 0 0 10px;
-  text-align: center;
+  margin-bottom: 8px;
 }
-.descendants-scroll {
-  overflow-x: auto;
-  padding-bottom: 4px;
+.relation-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.relation-chip {
+  background: var(--forest-soft);
+  color: var(--forest);
+  border: none;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.relation-chip:hover {
+  filter: brightness(0.97);
 }
 </style>
+

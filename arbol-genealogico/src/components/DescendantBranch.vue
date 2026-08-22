@@ -1,60 +1,71 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useFamilyStore } from '../stores/family'
-import { focusStyle } from '../utils/photo'
+import PersonCard from './PersonCard.vue'
+import RelationsPopover from './RelationsPopover.vue'
 
-const props = defineProps<{ personId: string; depth?: number; isRoot?: boolean }>()
+const props = defineProps<{ personId: string; depth?: number }>()
 const emit = defineEmits<{ open: [id: string] }>()
 
 const family = useFamilyStore()
-// El primer nivel (la persona raíz y sus hijos directos) empieza abierto; el resto, cerrado.
-const expanded = ref((props.depth ?? 0) <= 1)
+// El primer nivel de hijos empieza abierto; el resto, cerrado, para no saturar la pantalla
+const expanded = ref(props.depth === 0)
+const activePopover = ref<string | null>(null)
 
-const person = computed(() => family.personById(props.personId))
 const childIds = computed(() => family.childIdsOf(props.personId))
 const spouseIds = computed(() => family.spouseIdsOf(props.personId))
 
-function photoUrl(id: string) {
-  const media = family.primaryPhotoFor(id)
-  return media ? URL.createObjectURL(media.blob) : undefined
+function togglePopover(id: string) {
+  activePopover.value = activePopover.value === id ? null : id
 }
-function photoStyle(id: string) {
-  return focusStyle(family.primaryPhotoFor(id))
-}
-
-function toggle() {
-  if (childIds.value.length) expanded.value = !expanded.value
+// Un tap en un chip de relación o en "Ver detalle" abre la ficha completa de esa persona
+function handleOpen(id: string) {
+  emit('open', id)
+  activePopover.value = null
 }
 </script>
 
 <template>
-  <div class="branch-item" :class="{ 'is-root': isRoot }">
-    <div class="couple-card" :class="{ clickable: childIds.length }" @click="toggle">
-      <div class="person">
-        <div class="avatar" :class="{ ego: isRoot }">
-          <img v-if="photoUrl(personId)" :src="photoUrl(personId)" :style="photoStyle(personId)" />
-          <span v-else>{{ person?.firstName.charAt(0) }}</span>
-        </div>
-        <span class="name">{{ isRoot ? 'Tú' : person?.firstName }}</span>
-      </div>
-
+  <li class="branch">
+    <div class="couple">
+      <PersonCard
+        :person-id="personId"
+        size="md"
+        :active="activePopover === personId"
+        @click="togglePopover(personId)"
+      />
       <template v-if="spouseIds.length">
-        <span class="couple-link"></span>
-        <div v-for="sp in spouseIds" :key="sp" class="person spouse" @click.stop="emit('open', sp)">
-          <div class="avatar small">
-            <img v-if="photoUrl(sp)" :src="photoUrl(sp)" :style="photoStyle(sp)" />
-            <span v-else>{{ family.personById(sp)?.firstName.charAt(0) }}</span>
-          </div>
-          <span class="name">{{ family.personById(sp)?.firstName }}</span>
-        </div>
+        <span class="spouse-line" />
+        <PersonCard
+          v-for="sp in spouseIds"
+          :key="sp"
+          :person-id="sp"
+          size="sm"
+          variant="muted"
+          :active="activePopover === sp"
+          @click="togglePopover(sp)"
+        />
       </template>
 
-      <button class="info-btn" @click.stop="emit('open', personId)" aria-label="Ver ficha" title="Ver ficha">ⓘ</button>
-
-      <span v-if="childIds.length" class="chevron" :class="{ open: expanded }">▾</span>
+      <button
+        v-if="childIds.length"
+        class="toggle"
+        @click="expanded = !expanded"
+        :aria-expanded="expanded"
+      >
+        {{ expanded ? '▲' : '▼' }} {{ childIds.length }} {{ childIds.length === 1 ? 'hijo/a' : 'hijos/as' }}
+      </button>
     </div>
 
-    <div v-if="expanded && childIds.length" class="children">
+    <RelationsPopover
+      v-if="activePopover"
+      :person-id="activePopover"
+      @close="activePopover = null"
+      @select="handleOpen"
+      @detail="handleOpen"
+    />
+
+    <ul v-if="expanded && childIds.length" class="branch-children">
       <DescendantBranch
         v-for="c in childIds"
         :key="c"
@@ -62,138 +73,57 @@ function toggle() {
         :depth="(depth ?? 0) + 1"
         @open="emit('open', $event)"
       />
-    </div>
-  </div>
+    </ul>
+  </li>
 </template>
 
 <style scoped>
-.branch-item {
+.branch {
   position: relative;
+  list-style: none;
 }
-.couple-card {
+.couple {
   display: flex;
   align-items: center;
-  gap: 6px;
-  background: var(--paper-raised);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  padding: 8px 10px;
-  width: fit-content;
-  max-width: 100%;
+  gap: 2px;
+  padding: 6px 0;
+  flex-wrap: wrap;
 }
-.couple-card.clickable {
-  cursor: pointer;
-}
-.person {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.person.spouse {
-  cursor: pointer;
-  opacity: 0.9;
-}
-.couple-link {
-  width: 12px;
+.spouse-line {
+  width: 16px;
   height: 2px;
-  background: var(--ochre-soft);
+  background: var(--ochre);
   flex-shrink: 0;
 }
-.avatar {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  overflow: hidden;
+.toggle {
   background: var(--paper);
-  border: 2px solid white;
-  box-shadow: 0 1px 4px rgba(35, 34, 32, 0.15);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--font-display);
-  color: var(--ochre);
-  flex-shrink: 0;
-}
-.avatar.ego {
-  width: 48px;
-  height: 48px;
-  border: 3px solid var(--ochre);
-}
-.avatar.small {
-  width: 32px;
-  height: 32px;
-}
-.avatar img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.name {
-  font-size: 0.8rem;
-  color: var(--ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 90px;
-}
-.info-btn {
-  background: none;
-  border: none;
+  border: 1px solid var(--line);
   color: var(--ink-soft);
+  padding: 4px 10px;
+  border-radius: 999px;
   cursor: pointer;
-  font-size: 0.9rem;
-  padding: 2px 4px;
-  margin-left: 2px;
-  flex-shrink: 0;
+  font-size: 0.72rem;
+  white-space: nowrap;
+  margin-left: 8px;
 }
-.chevron {
-  color: var(--forest);
-  font-weight: 700;
-  margin-left: 2px;
-  transition: transform 0.2s ease;
-  flex-shrink: 0;
-}
-.chevron.open {
-  transform: rotate(180deg);
-}
-
-/* --- Conector en codo hacia los hijos --- */
-.children {
+.branch-children {
   position: relative;
-  margin-left: 22px;
-  padding-left: 22px;
-  margin-top: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.children::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
+  margin: 0 0 0 30px;
+  padding: 4px 0 4px 24px;
   border-left: 2px solid var(--line);
+  list-style: none;
 }
-.children > .branch-item::before {
+.branch-children > .branch {
+  position: relative;
+}
+/* Línea horizontal que conecta el tronco vertical con cada hijo/a */
+.branch-children > .branch::before {
   content: '';
   position: absolute;
-  top: 0;
-  left: -22px;
-  width: 22px;
-  height: 24px;
-  border-left: 2px solid var(--line);
-  border-bottom: 2px solid var(--line);
-  border-bottom-left-radius: 8px;
-}
-.children > .branch-item:last-child::after {
-  content: '';
-  position: absolute;
-  top: 24px;
-  bottom: -10px;
-  left: -22px;
-  width: 2px;
-  background: var(--tree-bg, var(--paper));
+  top: 28px;
+  left: -24px;
+  width: 24px;
+  height: 2px;
+  background: var(--line);
 }
 </style>
