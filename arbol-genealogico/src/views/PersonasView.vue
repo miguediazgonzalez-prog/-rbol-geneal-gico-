@@ -11,13 +11,6 @@ const showNew = ref(false)
 const firstName = ref('')
 const lastName = ref('')
 const sex = ref<Sex>('X')
-const searchQuery = ref('')
-
-const filteredPersons = computed(() => {
-  const q = searchQuery.value.trim().toLowerCase()
-  if (!q) return family.persons
-  return family.persons.filter((p) => `${p.firstName} ${p.lastName}`.toLowerCase().includes(q))
-})
 
 async function createAndOpen() {
   if (!firstName.value.trim()) return
@@ -31,6 +24,18 @@ async function createAndOpen() {
   showNew.value = false
   router.push(`/personas/${person.id}`)
 }
+
+// --- Buscador + orden alfabético ---
+const search = ref('')
+const visiblePersons = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  const list = q
+    ? family.persons.filter((p) => `${p.firstName} ${p.lastName}`.toLowerCase().includes(q))
+    : family.persons
+  return [...list].sort((a, b) =>
+    `${a.firstName} ${a.lastName}`.localeCompare(`${b.firstName} ${b.lastName}`, 'es', { sensitivity: 'base' }),
+  )
+})
 </script>
 
 <template>
@@ -51,12 +56,12 @@ async function createAndOpen() {
       <button type="submit" class="cta">Crear persona</button>
     </form>
 
-    <div v-if="family.persons.length" class="search-box">
-      <input v-model="searchQuery" type="search" placeholder="Buscar por nombre..." />
+    <div class="search-box">
+      <input v-model="search" type="search" placeholder="Buscar por nombre..." />
     </div>
 
     <ul class="list">
-      <li v-for="p in filteredPersons" :key="p.id">
+      <li v-for="p in visiblePersons" :key="p.id">
         <router-link :to="`/personas/${p.id}`" class="row">
           <span class="name">{{ p.firstName }} {{ p.lastName }}</span>
           <span class="meta" v-if="p.birthDate">{{ p.birthDate.slice(0, 4) }}</span>
@@ -64,7 +69,7 @@ async function createAndOpen() {
       </li>
     </ul>
     <p v-if="family.persons.length === 0 && !showNew" class="empty">No hay personas todavía.</p>
-    <p v-else-if="filteredPersons.length === 0" class="empty">Ninguna persona coincide con "{{ searchQuery }}".</p>
+    <p v-else-if="visiblePersons.length === 0" class="empty">Sin resultados para "{{ search }}".</p>
   </div>
 </template>
 
@@ -118,7 +123,6 @@ async function createAndOpen() {
   border-radius: var(--radius-md);
   border: 1px solid var(--line);
   font-family: var(--font-body);
-  background: var(--paper-raised);
 }
 .cta {
   background: var(--ochre);

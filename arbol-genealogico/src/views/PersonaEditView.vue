@@ -52,15 +52,43 @@ const personMedia = computed(() => family.mediaForPerson(props.id))
 const photos = computed(() => personMedia.value.filter((m) => m.type === 'photo'))
 const videos = computed(() => personMedia.value.filter((m) => m.type === 'video'))
 
+const mediaError = ref('')
+const uploading = ref(false)
+const LARGE_VIDEO_WARNING = 200 * 1024 * 1024 // 200MB
+
 async function onFileChange(e: Event, type: 'photo' | 'video') {
   const input = e.target as HTMLInputElement
   const files = input.files
-  if (!files) return
-  for (const file of Array.from(files)) {
-    const makesPrimary = type === 'photo' && photos.value.length === 0
-    await family.addMedia(props.id, type, file, makesPrimary)
+  if (!files || files.length === 0) return
+
+  mediaError.value = ''
+
+  if (type === 'video') {
+    const tooBig = Array.from(files).filter((f) => f.size > LARGE_VIDEO_WARNING)
+    if (tooBig.length) {
+      const names = tooBig.map((f) => `${f.name} (${(f.size / 1024 / 1024).toFixed(0)} MB)`).join(', ')
+      const proceed = confirm(
+        `${names} ${tooBig.length === 1 ? 'pesa' : 'pesan'} bastante y puede ocupar mucho espacio en este dispositivo. ¿Continuar de todas formas?`,
+      )
+      if (!proceed) {
+        input.value = ''
+        return
+      }
+    }
   }
-  input.value = ''
+
+  uploading.value = true
+  try {
+    for (const file of Array.from(files)) {
+      const makesPrimary = type === 'photo' && photos.value.length === 0
+      await family.addMedia(props.id, type, file, makesPrimary)
+    }
+  } catch (err) {
+    mediaError.value = err instanceof Error ? err.message : 'No se ha podido guardar el archivo.'
+  } finally {
+    uploading.value = false
+    input.value = ''
+  }
 }
 
 async function makePrimary(mediaId: string) {
@@ -193,11 +221,13 @@ async function removeRelation(relId: string) {
           </div>
         </div>
       </div>
-      <label class="upload">
-        + Añadir fotos
-        <input type="file" accept="image/*" multiple hidden @change="onFileChange($event, 'photo')" />
+      <label class="upload" :class="{ disabled: uploading }">
+        {{ uploading ? 'Guardando...' : '+ Añadir fotos' }}
+        <input type="file" accept="image/*" multiple hidden :disabled="uploading" @change="onFileChange($event, 'photo')" />
       </label>
     </section>
+
+    <p v-if="mediaError" class="media-error">{{ mediaError }}</p>
 
     <section class="card">
       <h2>Vídeos</h2>
@@ -207,9 +237,9 @@ async function removeRelation(relId: string) {
           <button @click="removeMedia(m.id)" class="danger">Eliminar</button>
         </div>
       </div>
-      <label class="upload">
-        + Añadir vídeos
-        <input type="file" accept="video/*" multiple hidden @change="onFileChange($event, 'video')" />
+      <label class="upload" :class="{ disabled: uploading }">
+        {{ uploading ? 'Guardando...' : '+ Añadir vídeos' }}
+        <input type="file" accept="video/*" multiple hidden :disabled="uploading" @change="onFileChange($event, 'video')" />
       </label>
     </section>
 
@@ -384,6 +414,18 @@ textarea {
   font-weight: 600;
   cursor: pointer;
   font-size: 0.85rem;
+}
+.upload.disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.media-error {
+  background: #f5e3df;
+  color: #a3392c;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  font-size: 0.85rem;
+  margin: -8px 0 16px;
 }
 .rel-list {
   list-style: none;

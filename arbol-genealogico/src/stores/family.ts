@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { db } from '../db/db'
 import type { Person, Relationship, Media, RelationshipType, Sex } from '../types/models'
 import { getRelationship } from '../engine/RelationshipEngine'
+import { compressImageIfNeeded } from '../utils/image'
 
 const CURRENT_USER_KEY = 'arbol-genealogico:currentUserId'
 
@@ -48,6 +49,7 @@ export const useFamilyStore = defineStore('family', {
       state.relationships
         .filter((r) => r.type === 'friend' && (r.personA === personId || r.personB === personId))
         .map((r) => (r.personA === personId ? r.personB : r.personA)),
+    totalMediaBytes: (state) => state.media.reduce((sum, m) => sum + (m.blob?.size ?? 0), 0),
   },
 
   actions: {
@@ -119,16 +121,29 @@ export const useFamilyStore = defineStore('family', {
     },
 
     async addMedia(personId: string, type: Media['type'], file: File, makesPrimary = false) {
+      const blob = type === 'photo' ? await compressImageIfNeeded(file) : file
       const media: Media = {
         id: uuidv4(),
         personId,
         type,
         fileName: file.name,
-        blob: file,
+        blob,
         isPrimary: makesPrimary,
         createdAt: new Date().toISOString(),
       }
-      await db.media.add(media)
+      try {
+        await db.media.add(media)
+      } catch (err) {
+        // Cuota de almacenamiento del navegador agotada (frecuente con vídeos grandes
+        // o muchas fotos sin comprimir): avisamos con un mensaje claro en vez de
+        // dejar que falle en silencio.
+        if (err instanceof DOMException && (err.name === 'QuotaExceededError' || err.name === 'QuotaExceeded')) {
+          throw new Error(
+            'No hay espacio suficiente en este dispositivo para guardar el archivo. Prueba a liberar espacio o exporta la familia y continúa en otro dispositivo.',
+          )
+        }
+        throw err
+      }
       this.media.push(media)
       if (makesPrimary) {
         await this.updatePerson(personId, { photoId: media.id })

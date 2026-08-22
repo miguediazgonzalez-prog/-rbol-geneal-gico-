@@ -1,27 +1,48 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import JSZip from 'jszip'
 import { useFamilyStore } from '../stores/family'
 import { db } from '../db/db'
-import { freshBlob, guessMimeType } from '../utils/photo'
 import type { Media, Person, Relationship } from '../types/models'
+import { formatBytes } from '../utils/image'
 
 const family = useFamilyStore()
 const status = ref('')
 const importing = ref(false)
 
-async function exportFamily() {
-  status.value = 'Generando archivo...'
-  try {
-    await exportFamilyInner()
-    status.value = 'Familia exportada correctamente.'
-  } catch (err) {
-    console.error('Error al exportar familia:', err)
-    status.value = `Error al exportar: ${(err as Error).message ?? err}`
+// --- Espacio ocupado en este dispositivo ---
+const quotaBytes = ref<number | null>(null)
+onMounted(async () => {
+  if (navigator.storage?.estimate) {
+    try {
+      const estimate = await navigator.storage.estimate()
+      quotaBytes.value = estimate.quota ?? null
+    } catch {
+      quotaBytes.value = null
+    }
   }
+})
+
+/** Copias de seguridad hechas antes de esta corrección no llevan mimeType: lo deducimos por extensión */
+function guessMimeType(fileName: string, type: 'photo' | 'video'): string {
+  const ext = fileName.split('.').pop()?.toLowerCase() ?? ''
+  const map: Record<string, string> = {
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    webp: 'image/webp',
+    gif: 'image/gif',
+    heic: 'image/heic',
+    mp4: 'video/mp4',
+    mov: 'video/quicktime',
+    webm: 'video/webm',
+    m4v: 'video/mp4',
+  }
+  return map[ext] ?? (type === 'photo' ? 'image/jpeg' : 'video/mp4')
 }
 
-async function exportFamilyInner() {
+async function exportFamily() {
+  status.value = 'Generando archivo...'
   const zip = new JSZip()
 
   const familyJson = {
@@ -37,10 +58,14 @@ async function exportFamilyInner() {
       title: m.title,
       isPrimary: m.isPrimary,
       createdAt: m.createdAt,
+      focusX: m.focusX,
+      focusY: m.focusY,
+      // El tipo MIME hay que guardarlo aparte: el ZIP solo conserva los bytes,
+      // así que sin esto el Blob se reconstruye "en blanco" al importar y
+      // algunos navegadores no consiguen renderizar la imagen/vídeo.
+      mimeType: m.blob.type,
       // el propio archivo va en photos/ o videos/, referenciado por id + fileName
       storedAs: `${m.type === 'photo' ? 'photos' : 'videos'}/${m.id}_${m.fileName}`,
-      // guardamos el mimeType real para poder reconstruir el Blob correctamente al importar
-      mimeType: m.blob.type || guessMimeType(m.fileName),
     })),
   }
   zip.file('family.json', JSON.stringify(familyJson, null, 2))
@@ -59,6 +84,7 @@ async function exportFamilyInner() {
   a.download = `Familia_${new Date().toISOString().slice(0, 10)}.zip`
   a.click()
   URL.revokeObjectURL(url)
+  status.value = 'Familia exportada correctamente.'
 }
 
 async function importFamily(e: Event) {
@@ -69,49 +95,28 @@ async function importFamily(e: Event) {
   status.value = 'Importando...'
 
   try {
-    // 1) Abrir el ZIP. Un archivo que no sea un ZIP válido (o que esté dañado) falla aquí.
-    let zip: JSZip
-    try {
-      zip = await JSZip.loadAsync(file)
-    } catch (zipErr) {
-      throw new Error(`El archivo no es un ZIP válido o está dañado (${(zipErr as Error).message}).`)
+    const zip = await JSZip.loadAsync(file)
+    const jsonText = await zip.file('family.json')?.async('string')
+    if (!jsonText) throw new Error('El archivo no contiene family.json')
+    const data = JSON.parse(jsonText) as {
+      persons: Person[]
+      relationships: Relationship[]
+      media: (Media & { storedAs: string; mimeType?: string })[]
     }
 
-    // 2) Leer y parsear family.json. Si falta o el JSON está corrupto, avisamos con detalle.
-    const jsonEntry = zip.file('family.json')
-    if (!jsonEntry) {
-      throw new Error('El ZIP no contiene "family.json": no es un archivo exportado por esta app.')
-    }
-    const jsonText = await jsonEntry.async('string')
-    let data: { persons: Person[]; relationships: Relationship[]; media: (Media & { storedAs: string; mimeType?: string })[] }
-    try {
-      data = JSON.parse(jsonText)
-    } catch (parseErr) {
-      throw new Error(`"family.json" no se pudo interpretar como JSON válido (${(parseErr as Error).message}).`)
-    }
+    await db.persons.bulkPut(data.persons)
+    await db.relationships.bulkPut(data.relationships)
 
-    // 3) Validar la forma mínima esperada antes de tocar la base de datos
-    if (!Array.isArray(data.persons) || !Array.isArray(data.relationships) || !Array.isArray(data.media)) {
-      throw new Error('"family.json" no tiene el formato esperado (faltan personas, relaciones o archivos).')
-    }
-
-    // 4) Reunir los blobs de fotos/vídeos desde el ZIP antes de escribir nada en la base de datos,
-    // así detectamos archivos que faltan sin dejar la base de datos a medio importar.
-    const mediaToStore: Media[] = []
-    const missing: string[] = []
     for (const mediaEntry of data.media) {
       const zipFile = zip.file(mediaEntry.storedAs)
-      if (!zipFile) {
-        missing.push(mediaEntry.fileName ?? mediaEntry.storedAs)
-        continue
-      }
-      // Leemos como ArrayBuffer (no 'blob') y reconstruimos el Blob nosotros mismos.
-      // El Blob que devuelve JSZip directamente puede disparar un bug conocido de
-      // Safari/WebKit en IndexedDB ("Error preparing Blob/File data to be stored
-      // in object store"); reconstruirlo desde el ArrayBuffer lo evita.
+      if (!zipFile) continue
+      // Reconstruimos el Blob a partir de los bytes crudos, indicando el tipo
+      // MIME explícitamente: si se pierde, algunos navegadores no renderizan
+      // la imagen/vídeo aunque el archivo esté bien.
       const arrayBuffer = await zipFile.async('arraybuffer')
-      const blob = freshBlob(arrayBuffer, mediaEntry.mimeType || guessMimeType(mediaEntry.fileName))
-      mediaToStore.push({
+      const mimeType = mediaEntry.mimeType || guessMimeType(mediaEntry.fileName, mediaEntry.type)
+      const blob = new Blob([arrayBuffer], { type: mimeType })
+      const media: Media = {
         id: mediaEntry.id,
         personId: mediaEntry.personId,
         type: mediaEntry.type,
@@ -122,42 +127,15 @@ async function importFamily(e: Event) {
         focusX: mediaEntry.focusX,
         focusY: mediaEntry.focusY,
         blob,
-      })
-    }
-
-    // 5) Escribir todo en una única transacción: si algo falla (p. ej. cuota de almacenamiento
-    // agotada por vídeos grandes), no queda una importación a medias en la base de datos.
-    try {
-      await db.transaction('rw', db.persons, db.relationships, db.media, async () => {
-        await db.persons.bulkPut(data.persons)
-        await db.relationships.bulkPut(data.relationships)
-        // Guardamos los archivos multimedia de uno en uno (en vez de bulkPut) para poder
-        // señalar exactamente qué archivo falla si el bug de Safari/IndexedDB reaparece.
-        for (const m of mediaToStore) {
-          try {
-            await db.media.put(m)
-          } catch (mediaErr) {
-            throw new Error(`al guardar "${m.fileName}" (${(mediaErr as Error).message ?? mediaErr})`)
-          }
-        }
-      })
-    } catch (dbErr) {
-      const name = (dbErr as { name?: string })?.name
-      if (name === 'QuotaExceededError') {
-        throw new Error('No hay suficiente espacio de almacenamiento en el dispositivo para importar todos los archivos (fotos/vídeos). Libera espacio e inténtalo de nuevo.')
       }
-      throw new Error(`Fallo al guardar en la base de datos (${(dbErr as Error).message ?? dbErr}).`)
+      await db.media.put(media)
     }
 
     await family.loadAll()
-    status.value = `Importados ${data.persons.length} personas, ${data.relationships.length} relaciones y ${mediaToStore.length} archivos.`
-    if (missing.length) {
-      status.value += ` Aviso: ${missing.length} archivo(s) referenciados en family.json no se encontraron dentro del ZIP (${missing.slice(0, 3).join(', ')}${missing.length > 3 ? '…' : ''}).`
-    }
+    status.value = `Importados ${data.persons.length} personas, ${data.relationships.length} relaciones y ${data.media.length} archivos.`
   } catch (err) {
-    // Mostramos el motivo real del error en vez de un mensaje genérico, para poder diagnosticarlo
-    console.error('Error al importar familia:', err)
-    status.value = `Error al importar: ${(err as Error).message ?? err}`
+    console.error(err)
+    status.value = 'Error al importar: revisa que el archivo sea un ZIP exportado por esta app.'
   } finally {
     importing.value = false
     input.value = ''
@@ -174,6 +152,14 @@ async function importFamily(e: Event) {
     <section class="card">
       <h2>Familia</h2>
       <p class="meta">{{ family.persons.length }} personas · {{ family.relationships.length }} relaciones · {{ family.media.length }} archivos</p>
+      <p class="meta storage">
+        {{ formatBytes(family.totalMediaBytes) }} ocupados en este dispositivo
+        <span v-if="quotaBytes"> de un máximo aproximado de {{ formatBytes(quotaBytes) }}</span>
+      </p>
+      <div v-if="quotaBytes" class="storage-bar">
+        <div class="storage-bar-fill" :style="{ width: Math.min(100, (family.totalMediaBytes / quotaBytes) * 100) + '%' }"></div>
+      </div>
+      <p class="hint small">Las fotos se comprimen automáticamente al añadirlas para ocupar menos espacio. Los vídeos se guardan tal cual.</p>
     </section>
 
     <section class="card">
@@ -223,6 +209,25 @@ async function importFamily(e: Event) {
   font-family: var(--font-mono);
   font-size: 0.85rem;
   color: var(--ink-soft);
+}
+.storage {
+  margin-top: 6px;
+}
+.storage-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+  margin-top: 8px;
+}
+.storage-bar-fill {
+  height: 100%;
+  background: var(--ochre);
+  border-radius: 999px;
+}
+.hint.small {
+  font-size: 0.75rem;
+  margin: 8px 0 0;
 }
 .hint {
   font-size: 0.85rem;
