@@ -11,6 +11,16 @@ const importing = ref(false)
 
 async function exportFamily() {
   status.value = 'Generando archivo...'
+  try {
+    await exportFamilyInner()
+    status.value = 'Familia exportada correctamente.'
+  } catch (err) {
+    console.error('Error al exportar familia:', err)
+    status.value = `Error al exportar: ${(err as Error).message ?? err}`
+  }
+}
+
+async function exportFamilyInner() {
   const zip = new JSZip()
 
   const familyJson = {
@@ -46,7 +56,6 @@ async function exportFamily() {
   a.download = `Familia_${new Date().toISOString().slice(0, 10)}.zip`
   a.click()
   URL.revokeObjectURL(url)
-  status.value = 'Familia exportada correctamente.'
 }
 
 async function importFamily(e: Event) {
@@ -57,23 +66,44 @@ async function importFamily(e: Event) {
   status.value = 'Importando...'
 
   try {
-    const zip = await JSZip.loadAsync(file)
-    const jsonText = await zip.file('family.json')?.async('string')
-    if (!jsonText) throw new Error('El archivo no contiene family.json')
-    const data = JSON.parse(jsonText) as {
-      persons: Person[]
-      relationships: Relationship[]
-      media: (Media & { storedAs: string })[]
+    // 1) Abrir el ZIP. Un archivo que no sea un ZIP válido (o que esté dañado) falla aquí.
+    let zip: JSZip
+    try {
+      zip = await JSZip.loadAsync(file)
+    } catch (zipErr) {
+      throw new Error(`El archivo no es un ZIP válido o está dañado (${(zipErr as Error).message}).`)
     }
 
-    await db.persons.bulkPut(data.persons)
-    await db.relationships.bulkPut(data.relationships)
+    // 2) Leer y parsear family.json. Si falta o el JSON está corrupto, avisamos con detalle.
+    const jsonEntry = zip.file('family.json')
+    if (!jsonEntry) {
+      throw new Error('El ZIP no contiene "family.json": no es un archivo exportado por esta app.')
+    }
+    const jsonText = await jsonEntry.async('string')
+    let data: { persons: Person[]; relationships: Relationship[]; media: (Media & { storedAs: string })[] }
+    try {
+      data = JSON.parse(jsonText)
+    } catch (parseErr) {
+      throw new Error(`"family.json" no se pudo interpretar como JSON válido (${(parseErr as Error).message}).`)
+    }
 
+    // 3) Validar la forma mínima esperada antes de tocar la base de datos
+    if (!Array.isArray(data.persons) || !Array.isArray(data.relationships) || !Array.isArray(data.media)) {
+      throw new Error('"family.json" no tiene el formato esperado (faltan personas, relaciones o archivos).')
+    }
+
+    // 4) Reunir los blobs de fotos/vídeos desde el ZIP antes de escribir nada en la base de datos,
+    // así detectamos archivos que faltan sin dejar la base de datos a medio importar.
+    const mediaToStore: Media[] = []
+    const missing: string[] = []
     for (const mediaEntry of data.media) {
       const zipFile = zip.file(mediaEntry.storedAs)
-      if (!zipFile) continue
+      if (!zipFile) {
+        missing.push(mediaEntry.fileName ?? mediaEntry.storedAs)
+        continue
+      }
       const blob = await zipFile.async('blob')
-      const media: Media = {
+      mediaToStore.push({
         id: mediaEntry.id,
         personId: mediaEntry.personId,
         type: mediaEntry.type,
@@ -81,16 +111,37 @@ async function importFamily(e: Event) {
         title: mediaEntry.title,
         isPrimary: mediaEntry.isPrimary,
         createdAt: mediaEntry.createdAt,
+        focusX: mediaEntry.focusX,
+        focusY: mediaEntry.focusY,
         blob,
+      })
+    }
+
+    // 5) Escribir todo en una única transacción: si algo falla (p. ej. cuota de almacenamiento
+    // agotada por vídeos grandes), no queda una importación a medias en la base de datos.
+    try {
+      await db.transaction('rw', db.persons, db.relationships, db.media, async () => {
+        await db.persons.bulkPut(data.persons)
+        await db.relationships.bulkPut(data.relationships)
+        await db.media.bulkPut(mediaToStore)
+      })
+    } catch (dbErr) {
+      const name = (dbErr as { name?: string })?.name
+      if (name === 'QuotaExceededError') {
+        throw new Error('No hay suficiente espacio de almacenamiento en el dispositivo para importar todos los archivos (fotos/vídeos). Libera espacio e inténtalo de nuevo.')
       }
-      await db.media.put(media)
+      throw new Error(`Fallo al guardar en la base de datos (${(dbErr as Error).message ?? dbErr}).`)
     }
 
     await family.loadAll()
-    status.value = `Importados ${data.persons.length} personas, ${data.relationships.length} relaciones y ${data.media.length} archivos.`
+    status.value = `Importados ${data.persons.length} personas, ${data.relationships.length} relaciones y ${mediaToStore.length} archivos.`
+    if (missing.length) {
+      status.value += ` Aviso: ${missing.length} archivo(s) referenciados en family.json no se encontraron dentro del ZIP (${missing.slice(0, 3).join(', ')}${missing.length > 3 ? '…' : ''}).`
+    }
   } catch (err) {
-    console.error(err)
-    status.value = 'Error al importar: revisa que el archivo sea un ZIP exportado por esta app.'
+    // Mostramos el motivo real del error en vez de un mensaje genérico, para poder diagnosticarlo
+    console.error('Error al importar familia:', err)
+    status.value = `Error al importar: ${(err as Error).message ?? err}`
   } finally {
     importing.value = false
     input.value = ''
