@@ -44,6 +44,10 @@ export const useFamilyStore = defineStore('family', {
         .map((r) => r.personB)
       return Array.from(new Set([...explicit, ...derived]))
     },
+    friendIdsOf: (state) => (personId: string) =>
+      state.relationships
+        .filter((r) => r.type === 'friend' && (r.personA === personId || r.personB === personId))
+        .map((r) => (r.personA === personId ? r.personB : r.personA)),
   },
 
   actions: {
@@ -135,6 +139,12 @@ export const useFamilyStore = defineStore('family', {
     async deleteMedia(id: string) {
       await db.media.delete(id)
       this.media = this.media.filter((m) => m.id !== id)
+    },
+
+    async setMediaFocus(mediaId: string, focusX: number, focusY: number) {
+      await db.media.update(mediaId, { focusX, focusY })
+      const idx = this.media.findIndex((m) => m.id === mediaId)
+      if (idx !== -1) this.media[idx] = { ...this.media[idx], focusX, focusY }
     },
 
     /** Parentesco de `targetId` respecto al usuario actual (o a `fromId` si se indica) */

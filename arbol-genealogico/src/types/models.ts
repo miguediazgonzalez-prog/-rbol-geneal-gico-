@@ -2,7 +2,8 @@
 
 // 'parent': personA es padre/madre de personB (la relación "child" es la misma
 // arista vista desde el otro lado, así que no se almacena por duplicado).
-export type RelationshipType = 'parent' | 'spouse' | 'partner' | 'sibling'
+// 'friend': relación no familiar (amigo/amiga), no participa en el cálculo de parentesco de sangre.
+export type RelationshipType = 'parent' | 'spouse' | 'partner' | 'sibling' | 'friend'
 
 export type Sex = 'M' | 'F' | 'X' // X = no especificado; afecta solo al texto del parentesco
 
@@ -38,6 +39,9 @@ export interface Media {
   blob: Blob
   isPrimary?: boolean
   createdAt: string
+  // Punto focal para recortes en miniatura (avatar, mosaico...). 0-1, por defecto 0.5/0.5 (centro).
+  focusX?: number
+  focusY?: number
 }
 
 // Resultado del cálculo de parentesco

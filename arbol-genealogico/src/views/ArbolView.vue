@@ -2,36 +2,45 @@
 import { computed, ref } from 'vue'
 import { useFamilyStore } from '../stores/family'
 import FichaModal from '../components/FichaModal.vue'
+import DescendantBranch from '../components/DescendantBranch.vue'
+import PersonCard from '../components/PersonCard.vue'
+import RelationsPopover from '../components/RelationsPopover.vue'
 import { getRelationship } from '../engine/RelationshipEngine'
 
 const family = useFamilyStore()
 
 const egoId = computed(() => family.currentUserId)
 const showGrandparents = ref(false)
-const showGrandchildren = ref(false)
-
-function photoUrl(personId: string) {
-  const media = family.primaryPhotoFor(personId)
-  return media ? URL.createObjectURL(media.blob) : undefined
-}
 
 const parents = computed(() => (egoId.value ? family.parentIdsOf(egoId.value) : []))
 const siblings = computed(() => (egoId.value ? family.siblingIdsOf(egoId.value) : []))
 const spouses = computed(() => (egoId.value ? family.spouseIdsOf(egoId.value) : []))
 const children = computed(() => (egoId.value ? family.childIdsOf(egoId.value) : []))
+const friends = computed(() => (egoId.value ? family.friendIdsOf(egoId.value) : []))
 
 const grandparents = computed(() => {
   const set = new Set<string>()
   for (const p of parents.value) family.parentIdsOf(p).forEach((gp) => set.add(gp))
   return Array.from(set)
 })
-const grandchildren = computed(() => {
-  const set = new Set<string>()
-  for (const c of children.value) family.childIdsOf(c).forEach((gc) => set.add(gc))
-  return Array.from(set)
+
+// ¿Los dos padres registrados son cónyuges entre sí? (para dibujar la línea de pareja)
+const parentsAreCouple = computed(() => {
+  if (parents.value.length !== 2) return false
+  return family.spouseIdsOf(parents.value[0]).includes(parents.value[1])
 })
 
-// --- Ficha modal ---
+// --- Expandir relaciones al tocar un nodo (popover con parentescos) ---
+const activePopover = ref<string | null>(null)
+function togglePopover(id: string) {
+  activePopover.value = activePopover.value === id ? null : id
+}
+function handleOpen(id: string) {
+  openFicha(id)
+  activePopover.value = null
+}
+
+// --- Ficha modal (detalle completo) ---
 const openPersonId = ref<string | null>(null)
 function openFicha(id: string) {
   openPersonId.value = id
@@ -62,6 +71,7 @@ function pickMatch(id: string) {
     <template v-else>
       <header class="header">
         <h1 class="display">Tu árbol</h1>
+        <p class="hint">Toca a cualquier persona para ver sus relaciones</p>
       </header>
 
       <div class="search-box">
@@ -81,67 +91,132 @@ function pickMatch(id: string) {
       </div>
 
       <!-- Abuelos -->
-      <div v-if="grandparents.length" class="row generation">
+      <div v-if="grandparents.length" class="generation">
         <button v-if="!showGrandparents" class="expand" @click="showGrandparents = true">↑ Ver abuelos</button>
-        <div v-else class="row-people">
-          <button v-for="gp in grandparents" :key="gp" class="node small" @click="openFicha(gp)">
-            <div class="avatar"><img v-if="photoUrl(gp)" :src="photoUrl(gp)" /><span v-else>{{ family.personById(gp)?.firstName.charAt(0) }}</span></div>
-            <span class="label">{{ family.personById(gp)?.firstName }}</span>
-          </button>
-        </div>
+        <template v-else>
+          <div class="row-people">
+            <PersonCard
+              v-for="gp in grandparents"
+              :key="gp"
+              :person-id="gp"
+              size="sm"
+              :active="activePopover === gp"
+              @click="togglePopover(gp)"
+            />
+          </div>
+          <RelationsPopover
+            v-if="activePopover && grandparents.includes(activePopover)"
+            :person-id="activePopover"
+            class="centered-popover"
+            @close="activePopover = null"
+            @select="handleOpen"
+            @detail="handleOpen"
+          />
+          <div class="link-down" />
+        </template>
       </div>
 
       <!-- Padres -->
       <div v-if="parents.length" class="row-people center">
-        <button v-for="p in parents" :key="p" class="node" @click="openFicha(p)">
-          <div class="avatar"><img v-if="photoUrl(p)" :src="photoUrl(p)" /><span v-else>{{ family.personById(p)?.firstName.charAt(0) }}</span></div>
-          <span class="label">{{ family.personById(p)?.firstName }}</span>
-        </button>
+        <PersonCard
+          :person-id="parents[0]"
+          size="md"
+          :active="activePopover === parents[0]"
+          @click="togglePopover(parents[0])"
+        />
+        <span v-if="parentsAreCouple" class="spouse-line" />
+        <PersonCard
+          v-if="parents[1]"
+          :person-id="parents[1]"
+          size="md"
+          :active="activePopover === parents[1]"
+          @click="togglePopover(parents[1])"
+        />
       </div>
+      <RelationsPopover
+        v-if="activePopover && parents.includes(activePopover)"
+        :person-id="activePopover"
+        class="centered-popover"
+        @close="activePopover = null"
+        @select="handleOpen"
+        @detail="handleOpen"
+      />
+      <div v-if="parents.length" class="link-down" />
 
       <!-- Ego + hermanos + cónyuges -->
       <div class="row-people center ego-row">
-        <button v-for="s in siblings" :key="s" class="node" @click="openFicha(s)">
-          <div class="avatar"><img v-if="photoUrl(s)" :src="photoUrl(s)" /><span v-else>{{ family.personById(s)?.firstName.charAt(0) }}</span></div>
-          <span class="label">{{ family.personById(s)?.firstName }}</span>
-        </button>
+        <PersonCard
+          v-for="s in siblings"
+          :key="s"
+          :person-id="s"
+          size="md"
+          :active="activePopover === s"
+          @click="togglePopover(s)"
+        />
 
-        <div class="node ego">
-          <div class="avatar"><img v-if="photoUrl(egoId)" :src="photoUrl(egoId)" /><span v-else>{{ family.personById(egoId)?.firstName.charAt(0) }}</span></div>
-          <span class="label">Tú</span>
+        <PersonCard :person-id="egoId" size="lg" variant="ego" :active="activePopover === egoId" @click="togglePopover(egoId)" />
+
+        <template v-if="spouses.length">
+          <span class="spouse-line" />
+          <PersonCard
+            v-for="sp in spouses"
+            :key="sp"
+            :person-id="sp"
+            size="md"
+            :active="activePopover === sp"
+            @click="togglePopover(sp)"
+          />
+        </template>
+      </div>
+      <RelationsPopover
+        v-if="activePopover && (activePopover === egoId || siblings.includes(activePopover) || spouses.includes(activePopover))"
+        :person-id="activePopover"
+        class="centered-popover"
+        @close="activePopover = null"
+        @select="handleOpen"
+        @detail="handleOpen"
+      />
+
+      <!-- Descendencia: árbol recursivo con líneas de conexión, cada rama se expande de forma independiente -->
+      <ul v-if="children.length" class="descendants">
+        <DescendantBranch
+          v-for="c in children"
+          :key="c"
+          :person-id="c"
+          :depth="0"
+          @open="openFicha"
+        />
+      </ul>
+
+      <!-- Amigos: no son parentesco de sangre, se muestran aparte del árbol -->
+      <div v-if="friends.length" class="friends-section">
+        <h2 class="friends-title">Amigos</h2>
+        <div class="row-people">
+          <PersonCard
+            v-for="f in friends"
+            :key="f"
+            :person-id="f"
+            size="sm"
+            :active="activePopover === f"
+            @click="togglePopover(f)"
+          />
         </div>
-
-        <button v-for="sp in spouses" :key="sp" class="node" @click="openFicha(sp)">
-          <div class="avatar"><img v-if="photoUrl(sp)" :src="photoUrl(sp)" /><span v-else>{{ family.personById(sp)?.firstName.charAt(0) }}</span></div>
-          <span class="label">{{ family.personById(sp)?.firstName }}</span>
-        </button>
+        <RelationsPopover
+          v-if="activePopover && friends.includes(activePopover)"
+          :person-id="activePopover"
+          class="centered-popover"
+          @close="activePopover = null"
+          @select="handleOpen"
+          @detail="handleOpen"
+        />
       </div>
 
-      <!-- Hijos -->
-      <div v-if="children.length" class="row-people center">
-        <button v-for="c in children" :key="c" class="node" @click="openFicha(c)">
-          <div class="avatar"><img v-if="photoUrl(c)" :src="photoUrl(c)" /><span v-else>{{ family.personById(c)?.firstName.charAt(0) }}</span></div>
-          <span class="label">{{ family.personById(c)?.firstName }}</span>
-        </button>
-      </div>
-
-      <!-- Nietos -->
-      <div v-if="grandchildren.length" class="row generation">
-        <button v-if="!showGrandchildren" class="expand" @click="showGrandchildren = true">↓ Ver nietos</button>
-        <div v-else class="row-people">
-          <button v-for="gc in grandchildren" :key="gc" class="node small" @click="openFicha(gc)">
-            <div class="avatar"><img v-if="photoUrl(gc)" :src="photoUrl(gc)" /><span v-else>{{ family.personById(gc)?.firstName.charAt(0) }}</span></div>
-            <span class="label">{{ family.personById(gc)?.firstName }}</span>
-          </button>
-        </div>
-      </div>
-
-      <p v-if="!parents.length && !siblings.length && !spouses.length && !children.length" class="empty">
-        Todavía no has añadido familiares. Ve a <router-link to="/personas">Personas</router-link> para empezar.
+      <p v-if="!parents.length && !siblings.length && !spouses.length && !children.length && !friends.length" class="empty">
+        Todavía no has añadido familiares ni amigos. Ve a <router-link to="/personas">Personas</router-link> para empezar.
       </p>
     </template>
 
-    <FichaModal v-if="openPersonId" :person-id="openPersonId" @close="openPersonId = null" />
+    <FichaModal v-if="openPersonId" :person-id="openPersonId" @close="openPersonId = null" @open-person="openFicha" />
   </div>
 </template>
 
@@ -157,6 +232,11 @@ function pickMatch(id: string) {
 }
 .header h1 {
   font-size: 1.6rem;
+}
+.hint {
+  color: var(--ink-soft);
+  font-size: 0.82rem;
+  margin-top: 4px;
 }
 .no-ego {
   text-align: center;
@@ -231,67 +311,43 @@ function pickMatch(id: string) {
   font-weight: 600;
   cursor: pointer;
 }
-.row {
+.generation {
   display: flex;
-  justify-content: center;
-  margin: 12px 0;
+  flex-direction: column;
+  align-items: center;
+  margin: 4px 0;
 }
 .row-people {
   display: flex;
   flex-wrap: wrap;
   gap: 16px;
   justify-content: center;
+  align-items: center;
 }
 .row-people.center {
   position: relative;
 }
 .ego-row {
   margin: 8px 0;
-  padding: 8px 0;
+  padding: 12px 0;
   border-top: 1px dashed var(--line);
   border-bottom: 1px dashed var(--line);
 }
-.node {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  background: none;
-  border: none;
-  cursor: pointer;
-  padding: 0;
+.spouse-line {
+  width: 20px;
+  height: 2px;
+  background: var(--ochre);
+  flex-shrink: 0;
 }
-.avatar {
-  width: 64px;
-  height: 64px;
-  border-radius: 50%;
-  overflow: hidden;
-  background: var(--paper-raised);
-  border: 2px solid white;
-  box-shadow: 0 2px 6px rgba(35, 34, 32, 0.15);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--font-display);
-  color: var(--ochre);
+.link-down {
+  width: 2px;
+  height: 20px;
+  background: var(--line);
+  margin: 0 auto;
 }
-.node.ego .avatar {
-  width: 76px;
-  height: 76px;
-  border: 3px solid var(--ochre);
-}
-.node.small .avatar {
-  width: 48px;
-  height: 48px;
-}
-.avatar img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.label {
-  font-size: 0.75rem;
-  color: var(--ink);
+.centered-popover {
+  margin-left: auto;
+  margin-right: auto;
 }
 .expand {
   background: none;
@@ -306,5 +362,25 @@ function pickMatch(id: string) {
   text-align: center;
   color: var(--ink-soft);
   padding: 40px 16px;
+}
+.descendants {
+  margin: 16px 0 0;
+  padding: 16px 12px;
+  background: var(--paper-raised);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  list-style: none;
+}
+.friends-section {
+  margin-top: 28px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.friends-title {
+  font-family: var(--font-display);
+  font-size: 1.1rem;
+  text-align: center;
+  color: var(--ink-soft);
+  margin-bottom: 12px;
 }
 </style>

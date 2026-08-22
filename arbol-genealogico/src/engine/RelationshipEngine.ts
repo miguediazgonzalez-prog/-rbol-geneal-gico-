@@ -11,6 +11,7 @@ interface Graph {
   childrenOf: Map<string, Set<string>> // padre/madre -> hijos
   siblingsOf: Map<string, Set<string>> // hermanos explícitos + derivados
   spousesOf: Map<string, Set<string>> // cónyuges/parejas
+  friendsOf: Map<string, Set<string>> // amistades (no familiares)
 }
 
 function buildGraph(relationships: Relationship[]): Graph {
@@ -18,6 +19,7 @@ function buildGraph(relationships: Relationship[]): Graph {
   const childrenOf = new Map<string, Set<string>>()
   const siblingsOf = new Map<string, Set<string>>()
   const spousesOf = new Map<string, Set<string>>()
+  const friendsOf = new Map<string, Set<string>>()
 
   const add = (map: Map<string, Set<string>>, key: string, value: string) => {
     if (!map.has(key)) map.set(key, new Set())
@@ -35,6 +37,9 @@ function buildGraph(relationships: Relationship[]): Graph {
     } else if (rel.type === 'spouse' || rel.type === 'partner') {
       add(spousesOf, rel.personA, rel.personB)
       add(spousesOf, rel.personB, rel.personA)
+    } else if (rel.type === 'friend') {
+      add(friendsOf, rel.personA, rel.personB)
+      add(friendsOf, rel.personB, rel.personA)
     }
   }
 
@@ -52,7 +57,7 @@ function buildGraph(relationships: Relationship[]): Graph {
     }
   }
 
-  return { parentsOf, childrenOf, siblingsOf, spousesOf }
+  return { parentsOf, childrenOf, siblingsOf, spousesOf, friendsOf }
 }
 
 /** BFS de ancestros: distancia (generaciones hacia arriba) desde `start` hasta cada ancestro */
@@ -156,7 +161,18 @@ export function getRelationship(
     }
   }
 
-  // 2) Relación de sangre vía ancestro común (parent/child/sibling)
+  // 2) ¿Son amigos/as directos?
+  if (graph.friendsOf.get(egoId)?.has(targetId)) {
+    const target = personMap.get(targetId)
+    const label = gendered(target?.sex, 'amigo', 'amiga')
+    return {
+      label,
+      distance: 1,
+      path: buildPath(egoId, [targetId], graph, personMap),
+    }
+  }
+
+  // 3) Relación de sangre vía ancestro común (parent/child/sibling)
   const egoAncestors = ancestorDistances(graph, egoId)
   const targetAncestors = ancestorDistances(graph, targetId)
 
@@ -177,7 +193,7 @@ export function getRelationship(
     return { label, distance: best.u + best.d, path }
   }
 
-  // 3) Sin relación de sangre ni cónyuge directo: BFS genérico sobre todo el grafo
+  // 4) Sin relación de sangre, cónyuge ni amistad directa: BFS genérico sobre todo el grafo
   //    (cubre políticos/as de forma básica: se muestra el camino aunque la
   //    etiqueta final sea genérica; el etiquetado fino de parentescos
   //    políticos queda para una versión futura)
@@ -234,6 +250,7 @@ function genericShortestPath(egoId: string, targetId: string, graph: Graph): str
       ...(graph.childrenOf.get(node) ?? []),
       ...(graph.siblingsOf.get(node) ?? []),
       ...(graph.spousesOf.get(node) ?? []),
+      ...(graph.friendsOf.get(node) ?? []),
     ])
     for (const n of neighbors) {
       if (!visited.has(n)) {
@@ -265,6 +282,9 @@ function buildPath(egoId: string, ids: string[], graph: Graph, personMap: Map<st
     } else if (graph.spousesOf.get(prev)?.has(id)) {
       viaRelation = 'spouse'
       label = 'cónyuge/pareja'
+    } else if (graph.friendsOf.get(prev)?.has(id)) {
+      viaRelation = 'friend'
+      label = gendered(person?.sex, 'amigo', 'amiga')
     }
     steps.push({ personId: id, personName: person ? `${person.firstName} ${person.lastName}` : '?', viaRelation, label })
     prev = id

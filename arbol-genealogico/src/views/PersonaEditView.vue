@@ -3,6 +3,9 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useFamilyStore } from '../stores/family'
 import type { RelationshipType, Sex } from '../types/models'
+import PhotoLightbox from '../components/PhotoLightbox.vue'
+import FocalPointPicker from '../components/FocalPointPicker.vue'
+import { focusStyle } from '../utils/photo'
 
 const props = defineProps<{ id: string }>()
 const family = useFamilyStore()
@@ -68,6 +71,17 @@ async function removeMedia(mediaId: string) {
   await family.deleteMedia(mediaId)
 }
 
+// --- Ver foto completa / ajustar punto focal ---
+const lightboxIndex = ref<number | null>(null)
+const focusPickerMediaId = ref<string | null>(null)
+const focusPickerMedia = computed(() => photos.value.find((p) => p.id === focusPickerMediaId.value))
+
+async function saveFocus(x: number, y: number) {
+  if (!focusPickerMediaId.value) return
+  await family.setMediaFocus(focusPickerMediaId.value, x, y)
+  focusPickerMediaId.value = null
+}
+
 // --- Relaciones ---
 const relationOptions: { value: RelationshipType; label: string; reversed?: boolean }[] = [
   { value: 'parent', label: 'Es hijo/a de (añadir padre o madre)' },
@@ -75,6 +89,7 @@ const relationOptions: { value: RelationshipType; label: string; reversed?: bool
   { value: 'sibling', label: 'Es hermano/a de' },
   { value: 'spouse', label: 'Es cónyuge de' },
   { value: 'partner', label: 'Es pareja de' },
+  { value: 'friend', label: 'Es amigo/a de' },
 ]
 const relIndex = ref(0)
 const relTargetMode = ref<'existing' | 'new'>('new')
@@ -95,6 +110,7 @@ const myRelationships = computed(() =>
       if (r.type === 'sibling') label = 'hermano/a de'
       if (r.type === 'spouse') label = 'cónyuge de'
       if (r.type === 'partner') label = 'pareja de'
+      if (r.type === 'friend') label = 'amigo/a de'
       return { relId: r.id, otherName: other ? `${other.firstName} ${other.lastName}` : '?', label }
     }),
 )
@@ -164,12 +180,15 @@ async function removeRelation(relId: string) {
     <section class="card">
       <h2>Fotografías</h2>
       <div class="media-grid">
-        <div v-for="m in photos" :key="m.id" class="media-item">
-          <img :src="urlFor(m.id)" />
+        <div v-for="(m, i) in photos" :key="m.id" class="media-item">
+          <button class="photo-btn" @click="lightboxIndex = i">
+            <img :src="urlFor(m.id)" :style="focusStyle(m)" />
+          </button>
           <div class="media-actions">
             <button @click="makePrimary(m.id)" :disabled="person.photoId === m.id">
               {{ person.photoId === m.id ? '★ Principal' : 'Marcar principal' }}
             </button>
+            <button @click="focusPickerMediaId = m.id">Ajustar posición</button>
             <button @click="removeMedia(m.id)" class="danger">Eliminar</button>
           </div>
         </div>
@@ -237,6 +256,21 @@ async function removeRelation(relId: string) {
     </section>
 
     <button class="delete-person" @click="remove">Eliminar a esta persona</button>
+
+    <PhotoLightbox
+      v-if="lightboxIndex !== null"
+      :urls="photos.map((p) => urlFor(p.id)!).filter(Boolean)"
+      :start-index="lightboxIndex"
+      @close="lightboxIndex = null"
+    />
+    <FocalPointPicker
+      v-if="focusPickerMedia"
+      :image-url="urlFor(focusPickerMedia.id)!"
+      :initial-x="focusPickerMedia.focusX"
+      :initial-y="focusPickerMedia.focusY"
+      @save="saveFocus"
+      @cancel="focusPickerMediaId = null"
+    />
   </div>
   <div v-else class="not-found">Persona no encontrada.</div>
 </template>
@@ -304,6 +338,20 @@ textarea {
 }
 .media-item img,
 .media-item video {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+}
+.photo-btn {
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: zoom-in;
+  display: block;
+}
+.photo-btn img {
   width: 100%;
   aspect-ratio: 1;
   object-fit: cover;

@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useFamilyStore } from '../stores/family'
+import { focusStyle } from '../utils/photo'
 
 const family = useFamilyStore()
 const router = useRouter()
@@ -15,6 +16,10 @@ function photoFor(personId: string) {
   const url = URL.createObjectURL(media.blob)
   photoUrls.value.set(personId, url)
   return url
+}
+
+function photoStyle(personId: string) {
+  return focusStyle(family.primaryPhotoFor(personId))
 }
 
 const persons = computed(() => family.persons)
@@ -40,7 +45,7 @@ function choose(id: string) {
     <div v-else class="mosaic">
       <button v-for="p in persons" :key="p.id" class="tile" @click="choose(p.id)">
         <div class="photo" :class="{ empty: !photoFor(p.id) }">
-          <img v-if="photoFor(p.id)" :src="photoFor(p.id)" :alt="p.firstName" />
+          <img v-if="photoFor(p.id)" :src="photoFor(p.id)" :style="photoStyle(p.id)" :alt="p.firstName" />
           <span v-else>{{ p.firstName.charAt(0) }}</span>
         </div>
         <span class="name">{{ p.firstName }} {{ p.lastName }}</span>
